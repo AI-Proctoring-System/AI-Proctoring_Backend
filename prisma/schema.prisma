@@ -207,6 +207,11 @@ model IdentityVerification {
   livenessPassed       Boolean?
   verificationAttempts Int                @default(0)
   verifiedAt           DateTime?
+  idCardImageUrl       String?
+  extractedIdFaceUrl   String?
+  liveFaceImageUrl     String?
+  referenceEmbeddings  Json?
+  verificationDetails  Json?
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
   attempt              ExamAttempt        @relation(fields: [attemptId], references: [id], onDelete: Cascade)

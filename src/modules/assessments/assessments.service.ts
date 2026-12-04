@@ -304,16 +304,29 @@ export class AssessmentsService {
           },
         },
         assessment: {
-          select: { title: true },
+          select: { title: true, maxTabSwitches: true, passingScore: true },
         },
-        identityVerification: true,
+        identityVerification: {
+          select: {
+            status: true,
+            similarityScore: true,
+            faceMatchConfidence: true,
+            livenessPassed: true,
+            verificationAttempts: true,
+            verifiedAt: true,
+            idCardImageUrl: true,
+            extractedIdFaceUrl: true,
+            liveFaceImageUrl: true,
+            verificationDetails: true,
+          },
+        },
         roomVerification: true,
         riskScore: true,
         proctoringEvents: {
           orderBy: { timestamp: 'desc' },
         },
       },
-      orderBy: { startedAt: 'desc' },
+      orderBy: { createdAt: 'desc' },
     });
 
     return attempts.map((att) => {
@@ -355,9 +368,14 @@ export class AssessmentsService {
         }
         return {
           id: e.id,
+          source: e.source,
           eventType: e.eventType,
           description: e.description || '',
           severity,
+          rawSeverity: e.severity,
+          confidence: e.confidence,
+          evidenceType: e.evidenceType,
+          evidenceUrl: e.evidenceUrl,
           timestamp: e.timestamp.toISOString(),
         };
       });
@@ -367,10 +385,47 @@ export class AssessmentsService {
         name,
         email: att.candidate.user.email,
         assessmentTitle: att.assessment.title,
+        attemptStatus: att.status,
+        startedAt: att.startedAt ? att.startedAt.toISOString() : null,
+        submittedAt: att.submittedAt ? att.submittedAt.toISOString() : null,
+        score: att.score,
+        totalMarks: att.totalMarks,
+        percentage: att.percentage,
+        passed: att.passed,
+        maxTabSwitches: att.assessment.maxTabSwitches,
         overallRisk,
         tabSwitches: att.tabSwitchCount,
         faceMatchStatus,
         roomScanStatus,
+        identityVerification: att.identityVerification
+          ? {
+              status: att.identityVerification.status,
+              similarityScore: att.identityVerification.similarityScore,
+              faceMatchConfidence: att.identityVerification.faceMatchConfidence,
+              livenessPassed: att.identityVerification.livenessPassed,
+              verificationAttempts:
+                att.identityVerification.verificationAttempts,
+              verifiedAt: att.identityVerification.verifiedAt
+                ? att.identityVerification.verifiedAt.toISOString()
+                : null,
+              idCardImageUrl: att.identityVerification.idCardImageUrl,
+              extractedIdFaceUrl: att.identityVerification.extractedIdFaceUrl,
+              liveFaceImageUrl: att.identityVerification.liveFaceImageUrl,
+              verificationDetails: att.identityVerification.verificationDetails,
+            }
+          : null,
+        riskScore: att.riskScore
+          ? {
+              rawScore: att.riskScore.rawScore,
+              normalizedScore: att.riskScore.normalizedScore,
+              riskLevel: att.riskScore.riskLevel,
+              totalEvents: att.riskScore.totalEvents,
+              lowEvents: att.riskScore.lowEvents,
+              mediumEvents: att.riskScore.mediumEvents,
+              highEvents: att.riskScore.highEvents,
+              criticalEvents: att.riskScore.criticalEvents,
+            }
+          : null,
         events,
       };
     });

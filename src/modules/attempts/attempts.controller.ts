@@ -31,8 +31,17 @@ export class AttemptsController {
     return this.attemptsService.getScheduledAttempts(user.candidateId);
   }
 
+  @Post('init/:invitationId')
+  @ApiOperation({ summary: 'Initialize or resume an exam attempt prior to identity and room verification' })
+  initAttempt(
+    @CurrentUser() user: any,
+    @Param('invitationId') invitationId: string,
+  ) {
+    return this.attemptsService.initAttempt(user.candidateId, invitationId);
+  }
+
   @Post('start/:invitationId')
-  @ApiOperation({ summary: 'Start an exam attempt' })
+  @ApiOperation({ summary: 'Start an exam attempt after verification completes' })
   startAttempt(
     @CurrentUser() user: any,
     @Param('invitationId') invitationId: string,
