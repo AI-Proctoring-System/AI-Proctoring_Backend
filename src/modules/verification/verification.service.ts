@@ -72,6 +72,61 @@ export class VerificationService {
     }
   }
 
+  private async callAiVisionService(
+    liveImageBase64: string,
+    attemptId: string,
+    timeoutMs = 30000,
+  ): Promise<{
+    status?: string;
+    person_count?: number;
+    detected_objects?: Array<{ label: string; confidence: number; box: number[]; source: string }>;
+    violations?: Array<{
+      eventType: string;
+      severity: string;
+      confidence?: number;
+      description?: string;
+    }>;
+  } | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const base64Payload = liveImageBase64.includes(',')
+        ? liveImageBase64.split(',', 2)[1]
+        : liveImageBase64;
+      const imgBuffer = Buffer.from(base64Payload, 'base64');
+
+      const formData = new FormData();
+      formData.append(
+        'file',
+        new Blob([imgBuffer], { type: 'image/jpeg' }),
+        'frame.jpg',
+      );
+      formData.append('attempt_id', attemptId);
+
+      const res = await fetch(`${this.aiServiceUrl}/api/vision/analyze`, {
+        method: 'POST',
+        body: formData,
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        this.logger.warn(
+          `AI vision analyze returned ${res.status} for attempt ${attemptId}`,
+        );
+        return null;
+      }
+      return (await res.json()) as any;
+    } catch (err: any) {
+      this.logger.warn(
+        `AI vision analyze skipped for attempt ${attemptId}: ${err?.message || err}`,
+      );
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async getVerificationStatus(candidateId: string, attemptId: string) {
     const attempt = await this.prisma.examAttempt.findUnique({
       where: { id: attemptId },
@@ -416,30 +471,58 @@ export class VerificationService {
       (attempt.identityVerification?.referenceEmbeddings as Record<string, any>) ||
       null;
 
-    const aiResult = await this.callAiService<any>(
-      '/api/v1/face/monitor',
-      {
-        live_image: dto.liveImage,
-        reference_embeddings: refEmb
-          ? {
-              id_arcface: refEmb.id_arcface ?? null,
-              id_facenet512: refEmb.id_facenet512 ?? null,
-              live_arcface: refEmb.live_arcface ?? null,
-              live_facenet512: refEmb.live_facenet512 ?? null,
-            }
-          : null,
-      },
-      30000,
+    const assessment = attempt.assessment;
+    const shouldRunVision = Boolean(
+      assessment.objectDetectionEnabled || assessment.personDetectionEnabled,
     );
 
-    const rawViolations: Array<{
+    const [aiResult, visionResult] = await Promise.all([
+      this.callAiService<any>(
+        '/api/v1/face/monitor',
+        {
+          live_image: dto.liveImage,
+          reference_embeddings: refEmb
+            ? {
+                id_arcface: refEmb.id_arcface ?? null,
+                id_facenet512: refEmb.id_facenet512 ?? null,
+                live_arcface: refEmb.live_arcface ?? null,
+                live_facenet512: refEmb.live_facenet512 ?? null,
+              }
+            : null,
+        },
+        30000,
+      ),
+      shouldRunVision
+        ? this.callAiVisionService(dto.liveImage, attemptId, 30000)
+        : Promise.resolve(null),
+    ]);
+
+    const faceViolations: Array<{
       eventType: string;
       severity: string;
       confidence?: number;
       description?: string;
     }> = aiResult?.violations || [];
 
-    const assessment = attempt.assessment;
+    const visionViolations: Array<{
+      eventType: string;
+      severity: string;
+      confidence?: number;
+      description?: string;
+    }> = visionResult?.violations || [];
+
+    // Merge face + YOLO vision violations, avoiding duplicate absence/multi-person events on the same frame
+    const hasNoFace = faceViolations.some((v) => v.eventType === 'NO_FACE_DETECTED');
+    const hasMultiFace = faceViolations.some(
+      (v) => v.eventType === 'MULTIPLE_FACES_DETECTED',
+    );
+    const mergedVisionViolations = visionViolations.filter((v) => {
+      if (v.eventType === 'NO_PERSON' && hasNoFace) return false;
+      if (v.eventType === 'MULTIPLE_PERSONS' && hasMultiFace) return false;
+      return true;
+    });
+
+    const rawViolations = [...faceViolations, ...mergedVisionViolations];
     const loggedViolations: Array<any> = [];
 
     for (const v of rawViolations) {
@@ -450,8 +533,16 @@ export class VerificationService {
         continue;
       }
       if (
+        v.eventType === 'UNAUTHORIZED_OBJECT' &&
+        !assessment.objectDetectionEnabled
+      ) {
+        continue;
+      }
+      if (
         (v.eventType === 'NO_FACE_DETECTED' ||
-          v.eventType === 'MULTIPLE_FACES_DETECTED') &&
+          v.eventType === 'MULTIPLE_FACES_DETECTED' ||
+          v.eventType === 'NO_PERSON' ||
+          v.eventType === 'MULTIPLE_PERSONS') &&
         !assessment.personDetectionEnabled
       ) {
         continue;
@@ -499,6 +590,8 @@ export class VerificationService {
     return {
       status: loggedViolations.length > 0 ? 'VIOLATION' : 'OK',
       faceCount: aiResult?.face_count ?? 0,
+      personCount: visionResult?.person_count ?? aiResult?.face_count ?? 0,
+      detectedObjects: visionResult?.detected_objects ?? [],
       identityVerified: Boolean(aiResult?.identity_verified),
       similarityScore: aiResult?.similarity_score ?? null,
       headPose: aiResult?.head_pose ?? null,
