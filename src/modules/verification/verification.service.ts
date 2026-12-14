@@ -475,8 +475,9 @@ export class VerificationService {
     const shouldRunVision = Boolean(
       assessment.objectDetectionEnabled || assessment.personDetectionEnabled,
     );
+    const shouldRunGaze = assessment.headGazeMonitoringEnabled !== false;
 
-    const [aiResult, visionResult] = await Promise.all([
+    const [aiResult, visionResult, gazeResult] = await Promise.all([
       this.callAiService<any>(
         '/api/v1/face/monitor',
         {
@@ -495,6 +496,19 @@ export class VerificationService {
       shouldRunVision
         ? this.callAiVisionService(dto.liveImage, attemptId, 30000)
         : Promise.resolve(null),
+      shouldRunGaze
+        ? this.callAiService<any>(
+            '/api/gaze/analyze',
+            {
+              live_image: dto.liveImage,
+              session_id: attemptId,
+            },
+            15000,
+          ).catch((err) => {
+            this.logger.warn(`MediaPipe gaze analysis skipped: ${(err as Error).message}`);
+            return null;
+          })
+        : Promise.resolve(null),
     ]);
 
     const faceViolations: Array<{
@@ -511,18 +525,38 @@ export class VerificationService {
       description?: string;
     }> = visionResult?.violations || [];
 
-    // Merge face + YOLO vision violations, avoiding duplicate absence/multi-person events on the same frame
+    const gazeViolations: Array<{
+      eventType: string;
+      severity: string;
+      confidence?: number;
+      description?: string;
+    }> = gazeResult?.violations || [];
+
+    // Merge face + YOLO vision + MediaPipe gaze/neck violations, avoiding duplicates on the same frame
     const hasNoFace = faceViolations.some((v) => v.eventType === 'NO_FACE_DETECTED');
     const hasMultiFace = faceViolations.some(
       (v) => v.eventType === 'MULTIPLE_FACES_DETECTED',
     );
+    const hasMediaPipeHead = gazeViolations.some(
+      (v) => v.eventType === 'HEAD_NECK_MOVEMENT',
+    );
+
+    const filteredFaceViolations = faceViolations.filter((v) => {
+      if (v.eventType === 'HEAD_POSE_DEVIATION' && hasMediaPipeHead) return false;
+      return true;
+    });
+
     const mergedVisionViolations = visionViolations.filter((v) => {
       if (v.eventType === 'NO_PERSON' && hasNoFace) return false;
       if (v.eventType === 'MULTIPLE_PERSONS' && hasMultiFace) return false;
       return true;
     });
 
-    const rawViolations = [...faceViolations, ...mergedVisionViolations];
+    const rawViolations = [
+      ...filteredFaceViolations,
+      ...mergedVisionViolations,
+      ...gazeViolations,
+    ];
     const loggedViolations: Array<any> = [];
 
     for (const v of rawViolations) {
@@ -548,7 +582,9 @@ export class VerificationService {
         continue;
       }
       if (
-        v.eventType === 'HEAD_POSE_DEVIATION' &&
+        (v.eventType === 'HEAD_POSE_DEVIATION' ||
+          v.eventType === 'EYE_GAZE_DEVIATION' ||
+          v.eventType === 'HEAD_NECK_MOVEMENT') &&
         !assessment.headGazeMonitoringEnabled
       ) {
         continue;
@@ -594,7 +630,21 @@ export class VerificationService {
       detectedObjects: visionResult?.detected_objects ?? [],
       identityVerified: Boolean(aiResult?.identity_verified),
       similarityScore: aiResult?.similarity_score ?? null,
-      headPose: aiResult?.head_pose ?? null,
+      headPose: gazeResult?.head_pose ?? aiResult?.head_pose ?? null,
+      gaze: gazeResult
+        ? {
+            faceDetected: Boolean(gazeResult.face_detected),
+            gazeDirection: gazeResult.gaze_direction ?? 'Center',
+            stableGaze: gazeResult.stable_gaze ?? 'Center',
+            hPos: gazeResult.h_pos ?? 0.5,
+            vPos: gazeResult.v_pos ?? 0.5,
+            gazeConfidence: gazeResult.gaze_confidence ?? null,
+            gazeCounts: gazeResult.gaze_counts ?? null,
+            headDirection: gazeResult.head_direction ?? 'Center',
+            headPose: gazeResult.head_pose ?? null,
+            warningMessage: gazeResult.warning_message ?? null,
+          }
+        : null,
       violations: loggedViolations,
     };
   }
