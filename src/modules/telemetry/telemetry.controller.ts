@@ -2,6 +2,7 @@ import { Controller, Post, Body, Param, UseGuards } from '@nestjs/common';
 import { TelemetryService } from './telemetry.service';
 import { LogBrowserEventDto } from './dto/log-browser-event.dto';
 import { LogAiEventDto } from './dto/log-ai-event.dto';
+import { AnalyzeAudioChunkDto } from './dto/analyze-audio-chunk.dto';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -35,5 +36,15 @@ export class TelemetryController {
     @Body() dto: LogAiEventDto,
   ) {
     return this.telemetryService.logAiEvent(user.candidateId, attemptId, dto);
+  }
+
+  @Post(':attemptId/audio')
+  @ApiOperation({ summary: 'Analyze a live microphone audio chunk via YAMNet and log suspicious sound events' })
+  analyzeAudioChunk(
+    @CurrentUser() user: any,
+    @Param('attemptId') attemptId: string,
+    @Body() dto: AnalyzeAudioChunkDto,
+  ) {
+    return this.telemetryService.analyzeAndLogAudio(user.candidateId, attemptId, dto);
   }
 }
